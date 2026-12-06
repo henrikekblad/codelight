@@ -17,6 +17,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 import urllib.request
 from datetime import datetime, timezone
 from typing import Callable
@@ -27,6 +28,30 @@ from codelight_core.timefmt import format_epoch_countdown
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:4096"
 ACTIVE_POLL_INTERVAL = 2.0
+# Event-stream paths, newest server first: 2.4+ serves its web app (HTML) on
+# the old /event path and moved the SSE bus under /api.
+EVENT_PATHS = ("/api/event", "/event")
+# A stream shorter than this that ends on its own counts as a failure, so a
+# server that answers and hangs up immediately can't drive a reconnect spin.
+MIN_HEALTHY_STREAM_SECS = 30.0
+
+
+def default_service_file() -> str:
+    """Where `opencode serve --service` (2.4+) keeps its generated password."""
+    config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(config_home, "opencode", "service.json")
+
+
+def service_password(path: str) -> str:
+    """The OpenCode service's password, or "" when there is none. Read on each
+    use: the service may generate a new one when it restarts."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    value = data.get("password") if isinstance(data, dict) else None
+    return value if isinstance(value, str) else ""
 
 
 def discover_server_url() -> str:
@@ -251,6 +276,7 @@ class OpenCodeAgent:
     def __init__(self, db_path: str, monthly_budget_usd: float,
                  server_url: str = "",
                  username: str = "", password: str = "",
+                 service_file: str = "",
                  log: Callable[[str], None] | None = None) -> None:
         self.db_path = db_path
         self.monthly_budget_usd = monthly_budget_usd
@@ -258,7 +284,9 @@ class OpenCodeAgent:
         self.server_url = server_url.rstrip("/")
         self.username = username
         self.password = password
+        self.service_file = service_file or default_service_file()
         self.log = log
+        self._event_path = EVENT_PATHS[0]
 
     def _base(self) -> str:
         """Resolved server URL: the configured override, else the auto-detected
@@ -286,9 +314,11 @@ class OpenCodeAgent:
         headers = {}
         if accept:
             headers["Accept"] = accept
-        if self.password:
+        # Explicit config wins; else the password a service-mode server wrote.
+        password = self.password or service_password(self.service_file)
+        if password:
             token = base64.b64encode(
-                f"{self.username or 'opencode'}:{self.password}".encode()).decode()
+                f"{self.username or 'opencode'}:{password}".encode()).decode()
             headers["Authorization"] = f"Basic {token}"
         return headers
 
@@ -478,13 +508,12 @@ class OpenCodeAgent:
 
         backoff = 1.0
         while not ctx.shutdown.is_set():
+            started = time.monotonic()
+            events = 0
             try:
-                base = self._base()   # re-resolve each connect (port may change)
-                req = urllib.request.Request(
-                    base + "/event", headers=self._headers("text/event-stream"))
-                with urllib.request.urlopen(req, timeout=120) as stream:
-                    backoff = 1.0
-                    ctx.log(f"[opencode] listening on {base}")
+                stream, base, path = self._open_event_stream()
+                with stream:
+                    ctx.log(f"[opencode] listening on {base}{path}")
                     for raw in stream:
                         if ctx.shutdown.is_set():
                             return
@@ -495,14 +524,43 @@ class OpenCodeAgent:
                             event = json.loads(line[5:].strip())
                         except ValueError:
                             continue
+                        events += 1
                         self._route_event(event, ctx, pending, lock)
+                reason = "stream ended"
             except Exception as exc:
                 if ctx.shutdown.is_set():
                     return
-                ctx.log(f"[opencode] listener reconnecting in {backoff:.0f}s ({exc})")
-                ctx.shutdown.wait(backoff)
-                backoff = min(backoff * 2, 30.0)
-                backoff = min(backoff * 2, 30.0)
+                reason = str(exc)
+            # Back off unless the stream was healthy: a server that keeps
+            # answering and hanging up must not turn this into a busy loop.
+            if events and time.monotonic() - started >= MIN_HEALTHY_STREAM_SECS:
+                backoff = 1.0
+            ctx.log(f"[opencode] listener reconnecting in {backoff:.0f}s ({reason})")
+            ctx.shutdown.wait(backoff)
+            backoff = min(backoff * 2, 30.0)
+
+    def _open_event_stream(self):
+        """Open the server's SSE bus: (response, base, path). Tries the known
+        paths, remembering the one that worked; a response that isn't an event
+        stream (e.g. the web app's HTML) is rejected rather than read."""
+        base = self._base()   # re-resolve each connect (port may change)
+        errors = []
+        paths = [self._event_path] + [p for p in EVENT_PATHS if p != self._event_path]
+        for path in paths:
+            req = urllib.request.Request(
+                base + path, headers=self._headers("text/event-stream"))
+            try:
+                resp = urllib.request.urlopen(req, timeout=120)
+            except Exception as exc:
+                errors.append(f"{path}: {exc}")
+                continue
+            content_type = resp.headers.get("Content-Type", "")
+            if content_type.split(";")[0].strip().lower() == "text/event-stream":
+                self._event_path = path
+                return resp, base, path
+            resp.close()
+            errors.append(f"{path}: not an event stream ({content_type or 'no type'})")
+        raise ConnectionError("; ".join(errors))
 
 
 def build_integration(config: dict, *,
@@ -510,7 +568,9 @@ def build_integration(config: dict, *,
     """Config keys (~/.config/codelight/config.json, agents.opencode):
     db_path (SQLite store; default ~/.local/share/opencode/opencode.db);
     monthly_budget_usd (opt-in cost meter — this calendar month's spend vs this
-    budget; the meter is hidden when unset)."""
+    budget; the meter is hidden when unset); server_url, username, password;
+    service_file (where a service-mode server keeps its password; default
+    ~/.config/opencode/service.json, used when no password is configured)."""
     db_path = (os.path.expanduser(str(config.get("db_path") or ""))
                or default_db_path())
     try:
@@ -522,6 +582,7 @@ def build_integration(config: dict, *,
         server_url=str(config.get("server_url") or ""),  # "" → auto-detect
         username=str(config.get("username") or ""),
         password=str(config.get("password") or ""),
+        service_file=os.path.expanduser(str(config.get("service_file") or "")),
         log=log,
     )
     return base.AgentIntegration(

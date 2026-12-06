@@ -2977,5 +2977,89 @@ class AgentStalenessTests(unittest.TestCase):
         self.assertEqual(len(persisted), 1)
 
 
+class OpenCodeEventStreamTests(unittest.TestCase):
+    """OpenCode 2.4 serves its web app on /event and wants auth on /api."""
+
+    class Resp(io.BytesIO):
+        def __init__(self, body, content_type):
+            super().__init__(body)
+            self.headers = {"Content-Type": content_type}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+
+    def make_agent(self, tmp, password=None):
+        service = os.path.join(tmp, "service.json")
+        if password is not None:
+            with open(service, "w") as f:
+                json.dump({"password": password}, f)
+        return opencode_agent.OpenCodeAgent(
+            os.path.join(tmp, "db"), 0.0, server_url="http://oc.invalid",
+            service_file=service)
+
+    def test_service_password_is_used_when_none_is_configured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = self.make_agent(tmp, password="s3cret")
+            auth = agent._headers()["Authorization"]
+            self.assertEqual(base64.b64decode(auth.split()[1]).decode(),
+                             "opencode:s3cret")
+            agent.password = "explicit"
+            auth = agent._headers()["Authorization"]
+            self.assertTrue(base64.b64decode(auth.split()[1]).decode()
+                            .endswith(":explicit"))
+
+    def test_html_is_rejected_and_api_event_preferred(self):
+        seen = []
+
+        def urlopen(req, timeout=0):
+            seen.append(req.full_url)
+            if req.full_url.endswith("/api/event"):
+                return self.Resp(b"data: {}\n", "text/event-stream")
+            return self.Resp(b"<!doctype html>", "text/html")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = self.make_agent(tmp)
+            agent._event_path = "/event"   # as an older server used
+            with mock.patch.object(opencode_agent.urllib.request, "urlopen", urlopen):
+                resp, _base, path = agent._open_event_stream()
+            self.assertEqual(path, "/api/event")
+            self.assertEqual(seen, ["http://oc.invalid/event",
+                                    "http://oc.invalid/api/event"])
+
+    def test_listener_backs_off_when_server_never_streams(self):
+        calls = []
+        waits = []
+        shutdown = threading.Event()
+
+        def urlopen(req, timeout=0):
+            calls.append(req.full_url)
+            return self.Resp(b"<!doctype html>", "text/html")
+
+        def wait(seconds):
+            waits.append(seconds)
+            if len(waits) >= 4:
+                shutdown.set()
+            return shutdown.is_set()
+
+        shutdown.wait = wait
+        ctx = agents_base.ListenerContext(
+            shutdown=shutdown,
+            report_status=lambda *a, **k: None,
+            submit_permission=lambda *a: None,
+            submit_question=lambda *a: None,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = self.make_agent(tmp)
+            agent._fetch_active_sids = lambda: set()
+            with mock.patch.object(opencode_agent.urllib.request, "urlopen", urlopen), \
+                    mock.patch.object(opencode_agent.threading, "Thread"):
+                agent.run_listener(ctx)
+        self.assertEqual(waits, [1.0, 2.0, 4.0, 8.0])
+        self.assertEqual(len(calls), 8)   # 2 paths × 4 attempts, no spin
+
+
 if __name__ == "__main__":
     unittest.main()

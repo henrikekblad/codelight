@@ -133,6 +133,10 @@
             "password": {
               "type": "string",
               "description": "Basic-auth password for the OpenCode server, if it requires auth (or set OPENCODE_SERVER_PASSWORD)."
+            },
+            "service_file": {
+              "type": "string",
+              "description": "Password file of a service-mode OpenCode server (default ~/.config/opencode/service.json); used when no password is set."
             }
           }
         }

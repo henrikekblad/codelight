@@ -328,6 +328,9 @@ Keys:
 - `server_url` (string): OpenCode server base URL. Default `http://127.0.0.1:4096`.
 - `username` / `password` (string): basic auth, if the server requires it
   (or set `OPENCODE_SERVER_PASSWORD`). Default user `opencode`.
+- `service_file` (string): where a service-mode server (`opencode serve
+  --service`, 2.4+) keeps its generated password. Used when no `password` is
+  configured, re-read on every request. Default `~/.config/opencode/service.json`.
 - `db_path` (string): SQLite store. Default `~/.local/share/opencode/opencode.db`.
 - `monthly_budget_usd` (number): opt-in cost meter (see below).
 
@@ -375,6 +378,10 @@ Behavior and quirks:
   not a JSONL file, so it needs the server running (like status). System
   messages are dropped; assistant tool calls show as a `⚙ <tool>` line.
 - Detection: `opencode` on PATH.
+- 2.4+ serves its web app (HTML) on `/event` and moved the event stream to
+  `/api/event`; the listener tries `/api/event` first, rejects anything that
+  isn't `text/event-stream`, and backs off (up to 30 s) instead of reconnecting
+  in a loop when a stream ends early.
 
 ## Combined example
 
