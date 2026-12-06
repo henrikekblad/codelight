@@ -18,8 +18,8 @@ android {
         applicationId  = "se.sensnology.codelight"
         minSdk         = 26
         targetSdk      = 35
-        versionCode    = 32
-        versionName    = "1.8.6"
+        versionCode    = 33
+        versionName    = "1.8.7"
     }
 
     signingConfigs {
