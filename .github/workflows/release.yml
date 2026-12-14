@@ -53,7 +53,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: codelight ${{ github.ref_name }}
-          generate_release_notes: true
           files: android/app/build/outputs/apk/release/codelight-${{ github.ref_name }}.apk
           fail_on_unmatched_files: true
 
@@ -79,7 +78,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: codelight ${{ github.ref_name }}
-          generate_release_notes: true
           files: vscode-extension/codelight-${{ github.ref_name }}.vsix
           fail_on_unmatched_files: true
 
@@ -115,15 +113,29 @@ jobs:
           cp screen/.pio/build/bootstrap/firmware.bin \
              screen/.pio/build/bootstrap/codelight-bootstrap-${{ github.ref_name }}.bin
 
+      - name: Read what's new from CHANGELOG.md
+        id: notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          notes=$(awk -v h="## $version" '$0 == h {on = 1; next} /^## / {on = 0} on' CHANGELOG.md)
+          if [ -z "$notes" ]; then
+            echo "::warning::CHANGELOG.md has no section for $version; using the commit message"
+            notes=$(git log -1 --format=%b)
+          fi
+          {
+            echo "text<<END_OF_NOTES"
+            echo "## What's new"
+            echo "$notes"
+            echo "END_OF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
           name: codelight ${{ github.ref_name }}
           generate_release_notes: true
           body: |
-            ## KDE testers wanted
-
-            The KDE Plasma widget now shows usage for every saved Claude account and can switch between them or open Claude Desktop for each. It has been tested in a standalone window on Plasma 6.8, but not yet in a real panel, system tray, or desktop. If you run KDE, please [try it](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/kde-plasma/README.md) and [tell us how it works](https://github.com/${{ github.repository }}/issues).
+            ${{ steps.notes.outputs.text }}
 
             ## Assets
 
@@ -135,7 +147,7 @@ jobs:
             | `codelight-${{ github.ref_name }}.apk` | Android app + adaptive multi-agent widget |
             | `codelight-${{ github.ref_name }}.vsix` | VS Code extension (status, usage, questions, and permission review) |
 
-            See the [README](https://github.com/${{ github.repository }}/blob/main/README.md) for full setup instructions.
+            See the [README](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.md) for full setup instructions.
 
             ### Flash firmware (GeekMagic Ultra)
 
