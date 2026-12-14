@@ -20,8 +20,17 @@ Each usage row shows the window's label, the percentage used, a reset countdown
 (`↻ 5d 23h`), and a bar whose color runs green → yellow → orange → red as the
 window fills, matching the screen firmware and the Android and GNOME clients.
 
-This applet is **status and usage only** — it does not answer permission or
-question prompts. See [Scope](#scope-this-version).
+With more than one saved Claude account, the agent's heading names the active
+one and every other account gets its own usage bars and a **Switch** button.
+Where Claude Desktop is installed, **Desktop** opens it signed in to that
+account.
+
+> **Testers wanted.** The account controls were tested in `plasmawindowed` on
+> Plasma 6.8, not yet in a real panel, system tray, or desktop. If you run KDE,
+> please [report how they work for you](https://github.com/henrikekblad/codelight/issues).
+
+This applet does not answer permission or question prompts. See
+[Scope](#scope-this-version).
 
 <table>
 <tr>
@@ -47,7 +56,8 @@ question prompts. See [Scope](#scope-this-version).
   the Plasma 6 `PlasmoidItem` API). Live push updates use that module's
   `SignalWatcher`, added in Plasma 6.4; on 6.2 and 6.3 the applet detects its
   absence and polls the daemon every 2 s instead — the same rate the daemon
-  recomputes status at.
+  recomputes status at. Without it there is also no notification about how an
+  account switch or a **Desktop** launch went.
 - `kpackagetool6`, used by the install script. It ships with KF6's kpackage
   (Arch: `kpackage`, Debian/Ubuntu: `libkf6package-bin`, Fedora: `kf6-kpackage`)
   and is present on any standard Plasma 6 install.
@@ -224,7 +234,7 @@ visible when the daemon is offline* setting; see [Configuration](#configuration)
 
 ## Scope (this version)
 
-Status + usage display only. Deferred:
+Status, usage, and account switching. Deferred:
 
 - **Remote permission/question prompts** — requires generalizing the
   companion's GNOME-specific presence bookkeeping (a single-slot `Announce`

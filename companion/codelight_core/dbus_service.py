@@ -24,6 +24,7 @@ QuestionCallback = Callable[[str, Any], bool]
 ExtendCallback = Callable[[str], bool]
 AnnounceCallback = Callable[[list[str]], bool]
 SwitchAccountCallback = Callable[[str, str], bool]
+OpenDesktopCallback = Callable[[str, str, str], bool]
 LogCallback = Callable[[str], None]
 
 
@@ -44,6 +45,7 @@ if HAVE_DBUS:
             extend_request: ExtendCallback,
             announce: AnnounceCallback,
             switch_account: SwitchAccountCallback | None = None,
+            open_desktop: OpenDesktopCallback | None = None,
         ):
             super().__init__("se.sensnology.codelight")
             self._status_snapshot = status_snapshot
@@ -53,6 +55,7 @@ if HAVE_DBUS:
             self._extend_request = extend_request
             self._announce = announce
             self._switch_account = switch_account
+            self._open_desktop = open_desktop
 
         @_dbus_signal()
         def StatusChanged(self, status_json: str) -> "s":  # type: ignore[return]
@@ -110,6 +113,18 @@ if HAVE_DBUS:
                 return False
             return self._switch_account(agent_id, account_id)
 
+        @_dbus_method()
+        def OpenDesktop(self, agent_id: "s", account_id: "s", activation_token: "s") -> "b":  # type: ignore[return]
+            # D-Bus only: it opens a window on this machine, so it is not
+            # offered to WebSocket clients. Outcome arrives as DesktopOpened.
+            if self._open_desktop is None:
+                return False
+            return self._open_desktop(agent_id, account_id, activation_token)
+
+        @_dbus_signal()
+        def DesktopOpened(self, result_json: str) -> "s":  # type: ignore[return]
+            return result_json
+
         @_dbus_signal()
         def AccountSwitched(self, result_json: str) -> "s":  # type: ignore[return]
             return result_json
@@ -139,6 +154,7 @@ async def export(
     announce: AnnounceCallback,
     log: LogCallback,
     switch_account: SwitchAccountCallback | None = None,
+    open_desktop: OpenDesktopCallback | None = None,
 ) -> object | None:
     if not HAVE_DBUS:
         return None
@@ -152,6 +168,7 @@ async def export(
             extend_request=extend_request,
             announce=announce,
             switch_account=switch_account,
+            open_desktop=open_desktop,
         )
         dbus_bus.export("/se/sensnology/codelight", iface)
         await dbus_bus.request_name("se.sensnology.codelight")

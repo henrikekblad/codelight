@@ -122,6 +122,24 @@ Multiple accounts (e.g. work + private subscription), Linux only:
 - Inactive accounts unused for `hide_unused_after_days` are left out of the
   list.
 
+Claude Desktop per account (Linux, when `claude-desktop` is installed):
+
+- The account switch covers Claude Code only. Desktop keeps its own login, one
+  per data folder, so codelight opens the folder that belongs to an account:
+  D-Bus `OpenDesktop(agent_id, account_id, activation_token)`, outcome via the
+  `DesktopOpened` signal. It is not offered over WebSocket. Accounts carry
+  `desktop: true` when it is available.
+- An account no folder is signed in to gets a new one under
+  `~/.local/share/claude-desktop-profiles/<account id>`, started with
+  `XDG_CONFIG_HOME` set to it and the rest of `~/.config` linked in.
+- The browser returns a finished login through a `claude://` link, which goes
+  to the regular Desktop. While a new profile waits for its login (at most
+  10 minutes) the link handler points at that profile, then it is restored.
+- codelight reads only `lastKnownAccountUuid` and `windowSizeWasSignedIn` from
+  Desktop's `config.json` to tell which account a folder has. A profile whose
+  login has expired without Desktop noting a sign-out still counts as signed
+  in, so its link is not redirected.
+
 Behavior and quirks:
 
 - Hooks are merged into the configured Claude settings file.

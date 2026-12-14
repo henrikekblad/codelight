@@ -1,6 +1,7 @@
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
@@ -57,6 +58,15 @@ const IFACE_XML = `<node>
       <arg direction="out" type="b"/>
     </method>
     <signal name="AccountSwitched">
+      <arg type="s" name="result_json"/>
+    </signal>
+    <method name="OpenDesktop">
+      <arg direction="in" type="s" name="agent_id"/>
+      <arg direction="in" type="s" name="account_id"/>
+      <arg direction="in" type="s" name="activation_token"/>
+      <arg direction="out" type="b"/>
+    </method>
+    <signal name="DesktopOpened">
       <arg type="s" name="result_json"/>
     </signal>
     <method name="Announce">
@@ -150,31 +160,39 @@ function otherAccounts(usage) {
     return usage.accounts.filter(a => a && a.id && !a.active);
 }
 
-function accountSummary(account) {
-    if (!account.available) return 'no data';
-    return usageLimits(account)
-        .map(l => `${String(l.label ?? '').charAt(0)} ${Math.round((l.pct ?? 0) * 100)}%`)
-        .join(' · ');
+function makeLinkButton(text, onClick) {
+    const button = new St.Button({
+        label: text,
+        style: 'color: #4ec9b0; font-size: 11px; padding: 1px 4px;',
+        can_focus: true,
+        track_hover: true,
+        y_align: Clutter.ActorAlign.CENTER,
+    });
+    button.connect('clicked', () => onClick());
+    return button;
 }
 
-function makeAccountItem(account, onActivate) {
-    const item = new PopupMenu.PopupBaseMenuItem({ reactive: true });
-    item.set_style('padding: 3px 12px;');
+// Row naming another account, with its actions; its meters follow below it.
+function makeAccountItem(account, onSwitch, onDesktop) {
+    const item = new PopupMenu.PopupBaseMenuItem({ reactive: false });
+    item.set_style('padding: 8px 12px 3px;');
     const row = new St.BoxLayout({ x_expand: true, style: 'spacing: 8px;' });
     row.add_child(new St.Label({
-        text: `⇄  Switch to ${account.label}`,
-        style: 'color: #cccccc; font-size: 11px;',
+        text: String(account.label ?? account.id),
+        style: 'color: #eeeeee; font-size: 12px; font-weight: bold;',
         x_expand: true,
         y_align: Clutter.ActorAlign.CENTER,
     }));
-    row.add_child(new St.Label({
-        text: accountSummary(account),
-        style: 'color: #888888; font-size: 10px;',
-        x_align: Clutter.ActorAlign.END,
-        y_align: Clutter.ActorAlign.CENTER,
-    }));
+    if (!account.available) {
+        row.add_child(new St.Label({
+            text: 'no data',
+            style: 'color: #888888; font-size: 10px;',
+            y_align: Clutter.ActorAlign.CENTER,
+        }));
+    }
+    if (account.desktop) row.add_child(makeLinkButton('Desktop', onDesktop));
+    row.add_child(makeLinkButton('⇄ Switch', onSwitch));
     item.add_child(row);
-    item.connect('activate', () => onActivate());
     return item;
 }
 
@@ -257,7 +275,7 @@ function makeAgentHeader(name, separated = false) {
     item.set_style(separated ? 'padding: 12px 12px 3px;' : 'padding: 4px 12px 3px;');
     const row = new St.BoxLayout({
         x_expand: true,
-        style: 'padding-bottom: 3px; border-bottom: 1px solid #555555;',
+        style: 'spacing: 8px; padding-bottom: 3px; border-bottom: 1px solid #555555;',
     });
     const label = new St.Label({
         text: name,
@@ -270,9 +288,15 @@ function makeAgentHeader(name, separated = false) {
         x_align: Clutter.ActorAlign.END,
         y_align: Clutter.ActorAlign.CENTER,
     });
+    // Opens the active account in the agent's desktop app; hidden until the
+    // daemon says there is one.
+    const desktop = makeLinkButton('Desktop', () => {});
+    desktop.visible = false;
     row.add_child(label);
+    row.add_child(desktop);
     row.add_child(status);
     item.add_child(row);
+    item._desktopButton = desktop;
     item._nameLabel = label;
     item._statusLabel = status;
     return item;
@@ -442,12 +466,14 @@ export default class CodelightExtension extends Extension {
     _addUsageRow(agent) {
         const separated = Object.keys(this._usageItems).length > 0;
         const header = makeAgentHeader(agentDisplay(agent), separated);
+        header._desktopButton.connect('clicked', () => this._openDesktop(
+            agent, this._usageItems[agent]?.activeAccount));
         const weekly = makeMeterItem('Weekly');
         const session = makeMeterItem('Session');
         const accounts = new PopupMenu.PopupMenuSection();
         this._usageItems[agent] = {
             header, weekly, session, meters: [weekly, session],
-            accounts, accountsKey: '',
+            accounts, accountsKey: '', accountMeters: [], activeAccount: null,
         };
         this._usageSection.addMenuItem(header);
         this._usageSection.addMenuItem(weekly);
@@ -457,20 +483,74 @@ export default class CodelightExtension extends Extension {
 
     _setAccounts(agentId, items, usage) {
         const others = otherAccounts(usage);
-        // Rebuild only when something changed, so an open menu doesn't flicker
-        // on every status push.
-        const key = JSON.stringify(others.map(a => [a.id, a.label, accountSummary(a)]));
-        if (key === items.accountsKey) return;
-        items.accountsKey = key;
-        items.accounts.removeAll();
-        for (const account of others) {
-            items.accounts.addMenuItem(makeAccountItem(
-                account, () => this._switchAccount(agentId, account)));
+        items.activeAccount = Array.isArray(usage?.accounts)
+            ? usage.accounts.find(a => a?.active) ?? null : null;
+        items.header._desktopButton.visible = !!items.activeAccount?.desktop;
+        // Rebuild rows only when the accounts themselves change, so an open
+        // menu doesn't flicker; meter values are updated in place.
+        const key = JSON.stringify(others.map(a =>
+            [a.id, a.label, !!a.available, !!a.desktop, usageLimits(a).length]));
+        if (key !== items.accountsKey) {
+            items.accountsKey = key;
+            items.accounts.removeAll();
+            items.accountMeters = others.map(account => {
+                items.accounts.addMenuItem(makeAccountItem(
+                    account,
+                    () => this._switchAccount(agentId, account),
+                    () => this._openDesktop(agentId, account)));
+                return (account.available ? usageLimits(account) : []).map(limit => {
+                    const meter = makeMeterItem(limit.label);
+                    items.accounts.addMenuItem(meter);
+                    return meter;
+                });
+            });
+        }
+        others.forEach((account, i) => {
+            const limits = usageLimits(account);
+            items.accountMeters[i].forEach((meter, j) => this._setMeter(
+                meter, limits[j].pct, limits[j].reset, limits[j].label));
+        });
+    }
+
+    _openDesktop(agentId, account) {
+        if (!this._proxy || !account) return;
+        // Lets the new window take focus; without it GNOME only shows a
+        // "window is ready" notification.
+        let token = '';
+        try {
+            const app = Shell.AppSystem.get_default()
+                .lookup_app('com.anthropic.Claude.desktop');
+            token = global.create_app_launch_context(0, -1)
+                .get_startup_notify_id(app.app_info, []) ?? '';
+        } catch (_) {}
+        this._indicator.menu.close();
+        this._proxy.call('OpenDesktop',
+            new GLib.Variant('(sss)', [agentId, String(account.id), token]),
+            Gio.DBusCallFlags.NONE, -1, null,
+            (proxy, res) => {
+                try {
+                    proxy.call_finish(res);
+                } catch (e) {
+                    logError(e, 'codelight OpenDesktop failed');
+                }
+            });
+    }
+
+    _onDesktopOpened(json) {
+        let result;
+        try { result = JSON.parse(json); } catch (_) { return; }
+        if (!result?.ok) {
+            Main.notify('Codelight', result?.message || 'Could not open the desktop app.');
+        } else if (result.outcome === 'login_needed') {
+            Main.notify('Codelight',
+                `Sign in to ${result.account_label} in the window that opens. ` +
+                'The browser login is sent back to that window.');
         }
     }
 
     _switchAccount(agentId, account) {
         if (!this._proxy) return;
+        this._indicator.menu.close();
         this._proxy.call('SwitchAccount',
             new GLib.Variant('(ss)', [agentId, String(account.id)]),
             Gio.DBusCallFlags.NONE, -1, null,
@@ -576,6 +656,8 @@ export default class CodelightExtension extends Extension {
                 (_proxy, _sender, [json]) => this._onQuestionResolved(json)));
             this._permSignalIds.push(this._proxy.connectSignal('AccountSwitched',
                 (_proxy, _sender, [json]) => this._onAccountSwitched(json)));
+            this._permSignalIds.push(this._proxy.connectSignal('DesktopOpened',
+                (_proxy, _sender, [json]) => this._onDesktopOpened(json)));
             // Fetch current state immediately so the panel isn't blank on connect
             try {
                 const result = this._proxy.call_sync('GetStatus', null, Gio.DBusCallFlags.NONE, -1, null);

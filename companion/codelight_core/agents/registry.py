@@ -279,6 +279,14 @@ class AgentRegistry:
                     "message": "Agent does not support account switching."}
         return integration.account_switcher(account_id)
 
+    def open_desktop(self, agent_id: str, account_id: str,
+                     activation_token: str = "") -> dict:
+        integration = self._integrations.get(agent_id)
+        if integration is None or integration.desktop_opener is None:
+            return {"ok": False, "outcome": "unsupported",
+                    "message": "Agent has no desktop app to open."}
+        return integration.desktop_opener(account_id, activation_token)
+
     def note_activity(self, agent_id: str) -> None:
         integration = self._integrations.get(agent_id)
         if integration is not None and integration.activity_listener is not None:

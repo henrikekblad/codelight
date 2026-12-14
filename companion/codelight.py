@@ -798,6 +798,24 @@ def _switch_account(agent_id: str, account_id, request_id: str = "") -> dict:
     return payload
 
 
+def _open_desktop(agent_id: str, account_id: str,
+                  activation_token: str = "") -> dict:
+    """Open the agent's desktop app signed in to a given account."""
+    aid = _state.normalize_agent_id(agent_id)
+    try:
+        result = _agents.open_desktop(aid, str(account_id or ""),
+                                      str(activation_token or ""))
+    except Exception as e:
+        import traceback
+        traceback.print_exc(file=sys.stderr)
+        result = {"ok": False, "outcome": "error",
+                  "message": f"{type(e).__name__}: {e}"}
+    _log(f"[desktop] {aid} → {result.get('account_label') or account_id}: "
+         f"{result.get('outcome')}")
+    return {**result, "agent_id": aid,
+            "agent_display": _state.agent_display_name(aid)}
+
+
 def _send_prompt(agent_id: str, text, session_id: str = "",
                  request_id: str = "") -> dict:
     """Remote steering: forward a new instruction to an agent that has a
@@ -863,6 +881,7 @@ def _ws_thread(port: int, secret: str) -> None:
         consume_session_reset=_consume_session_reset,
         set_budget=_set_budget,
         switch_account=_switch_account,
+        open_desktop=_open_desktop,
         send_prompt=_send_prompt,
         extend_request=_extend_request,
         announce_gnome=_announce_gnome,

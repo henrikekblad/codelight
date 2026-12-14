@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MIT
 //
 // Popup and desktop view: one block per seen agent (logo, status, usage bars,
-// session count on the active row); offline placeholder otherwise.
+// session count on the active row) and one per extra saved account; offline
+// placeholder otherwise.
 //
 // Uses a Flickable + ColumnLayout (ListView delegate layouts collapse heights).
 
@@ -103,25 +104,29 @@ PlasmaExtras.Representation {
 
             // ── One block per reported agent ─────────────────────────────
             Repeater {
-                model: full.plasmoidItem.agentOrder
+                // Counts rather than lists as models here and below: a list is a
+                // new object on every status push, which would rebuild the rows
+                // and drop a click on a button that is being pressed.
+                model: full.plasmoidItem.agentOrder.length
                 delegate: ColumnLayout {
                     id: agentBlock
-                    required property string modelData
-                    readonly property string agentId: agentBlock.modelData
+                    required property int index
+                    readonly property string agentId: full.plasmoidItem.agentOrder[agentBlock.index] || ""
 
                     // Per-agent status ("" for unseen agents); icon tints with it.
                     readonly property string perStatus: full.agentStatusForId(agentBlock.agentId)
                     readonly property string iconStatus: agentBlock.perStatus || "offline"
                     readonly property string statusText: agentBlock.perStatus ? agentBlock.perStatus.toUpperCase() : ""
                     readonly property bool isActive: agentBlock.agentId === full.plasmoidItem.activeAgentId
+                    readonly property bool showSessions: agentBlock.isActive && (!agentBlock.activeAccount || agentBlock.width >= Kirigami.Units.gridUnit * 18)
 
                     readonly property var usage: {
                         const pau = full.status ? full.status.per_agent_usage : null;
                         return pau && pau[agentBlock.agentId] ? pau[agentBlock.agentId] : null;
                     }
-                    // The key is omitted (not []) when an agent has no window.
-                    // Capped at two, matching the GNOME client.
-                    readonly property var limits: agentBlock.usage && Array.isArray(agentBlock.usage.limits) ? agentBlock.usage.limits.slice(0, 2) : []
+                    readonly property string accountLabel: agentBlock.usage && agentBlock.usage.account_label ? String(agentBlock.usage.account_label) : ""
+                    readonly property var activeAccount: full.plasmoidItem.activeAccount(agentBlock.usage)
+                    readonly property var otherAccounts: full.plasmoidItem.otherAccounts(agentBlock.usage)
 
                     Layout.fillWidth: true
                     Layout.leftMargin: full.hMargin
@@ -150,23 +155,33 @@ PlasmaExtras.Representation {
                         }
 
                         PlasmaComponents3.Label {
-                            text: full.plasmoidItem.agentDisplay(agentBlock.agentId)
+                            text: full.plasmoidItem.agentDisplay(agentBlock.agentId) + (agentBlock.accountLabel ? " · " + agentBlock.accountLabel : "")
+                            textFormat: Text.PlainText
                             font.bold: true
                             color: full.plasmoidItem.paletteText
+                            elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
 
-                        // Total active session count (active agent only).
+                        // Opens the active account in the agent's desktop app.
+                        PlasmaComponents3.ToolButton {
+                            visible: !!(agentBlock.activeAccount && agentBlock.activeAccount.desktop)
+                            text: "Desktop"
+                            onClicked: full.plasmoidItem.openDesktop(agentBlock.agentId, agentBlock.activeAccount)
+                        }
+
+                        // Total active session count (active agent only). Gives way
+                        // to the name when narrow; the tooltip has it too.
                         PlasmaComponents3.Label {
                             text: full.sessionsLabel
                             color: full.plasmoidItem.paletteDisabled
-                            visible: agentBlock.isActive
+                            visible: agentBlock.showSessions
                         }
 
                         // Wider gap before the status (active only).
                         Item {
-                            Layout.preferredWidth: agentBlock.isActive ? Kirigami.Units.largeSpacing : 0
-                            visible: agentBlock.isActive
+                            Layout.preferredWidth: agentBlock.showSessions ? Kirigami.Units.largeSpacing : 0
+                            visible: agentBlock.showSessions
                         }
 
                         // Fixed-width, right-aligned so the session count never shifts.
@@ -188,17 +203,60 @@ PlasmaExtras.Representation {
                         text: "WORKING"
                     }
 
+                    LimitBars {
+                        Layout.fillWidth: true
+                        plasmoidItem: full.plasmoidItem
+                        usage: agentBlock.usage
+                    }
+
+                    // ── One block per other saved account ────────────────
                     Repeater {
-                        model: agentBlock.limits
-                        delegate: UsageBar {
-                            required property var modelData
+                        model: agentBlock.otherAccounts.length
+                        delegate: ColumnLayout {
+                            id: accountBlock
+                            required property int index
+                            readonly property var account: agentBlock.otherAccounts[accountBlock.index] || ({})
+
                             Layout.fillWidth: true
-                            colorMode: full.plasmoidItem.effectiveColorMode
-                            textColor: full.plasmoidItem.paletteText
-                            disabledTextColor: full.plasmoidItem.paletteDisabled
-                            label: modelData && modelData.label ? String(modelData.label) : ""
-                            pct: modelData && typeof modelData.pct === "number" ? modelData.pct : 0.0
-                            reset: modelData && modelData.reset ? String(modelData.reset) : ""
+                            Layout.topMargin: Kirigami.Units.smallSpacing
+                            spacing: Kirigami.Units.smallSpacing
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Kirigami.Units.smallSpacing
+
+                                PlasmaComponents3.Label {
+                                    text: String(accountBlock.account.label || accountBlock.account.id || "")
+                                    textFormat: Text.PlainText
+                                    font.bold: true
+                                    color: full.plasmoidItem.paletteText
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+
+                                PlasmaComponents3.Label {
+                                    visible: !accountBlock.account.available
+                                    text: "no data"
+                                    color: full.plasmoidItem.paletteDisabled
+                                }
+
+                                PlasmaComponents3.ToolButton {
+                                    visible: !!accountBlock.account.desktop
+                                    text: "Desktop"
+                                    onClicked: full.plasmoidItem.openDesktop(agentBlock.agentId, accountBlock.account)
+                                }
+
+                                PlasmaComponents3.ToolButton {
+                                    text: "⇄ Switch"
+                                    onClicked: full.plasmoidItem.switchAccount(agentBlock.agentId, accountBlock.account)
+                                }
+                            }
+
+                            LimitBars {
+                                Layout.fillWidth: true
+                                plasmoidItem: full.plasmoidItem
+                                usage: accountBlock.account.available ? accountBlock.account : null
+                            }
                         }
                     }
                 }

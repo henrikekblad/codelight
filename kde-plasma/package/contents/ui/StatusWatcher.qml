@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 John Venice <john@johnvenice.dev>
 // SPDX-License-Identifier: MIT
 //
-// Live `StatusChanged` subscription, isolated in its own file on purpose.
+// Live subscription to the daemon's signals, isolated in its own file on purpose.
 //
 // `DBus.SignalWatcher` only exists from Plasma 6.4; the surrounding
 // `org.kde.plasma.workspace.dbus` module itself is there from 6.2. An unknown
@@ -22,11 +22,19 @@ DBus.SignalWatcher {
 
     // Re-emitted to main.qml, which owns the model.
     signal statusReceived(string json)
+    signal accountSwitched(string json)
+    signal desktopOpened(string json)
 
     busType: DBus.BusType.Session
 
     // Handler name must be `dbus` + signal name (per Plasma's DBus module).
     function dbusStatusChanged(statusJson) {
         watcher.statusReceived(String(statusJson));
+    }
+    function dbusAccountSwitched(resultJson) {
+        watcher.accountSwitched(String(resultJson));
+    }
+    function dbusDesktopOpened(resultJson) {
+        watcher.desktopOpened(String(resultJson));
     }
 }

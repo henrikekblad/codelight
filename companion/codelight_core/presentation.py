@@ -29,6 +29,33 @@ def usage_bar(pct: float, width: int = BAR_W) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
+def _limit_lines(limits: object) -> list[str]:
+    lines: list[str] = []
+    for limit in limits if isinstance(limits, list) else []:
+        if not isinstance(limit, dict):
+            continue
+        try:
+            pct = float(limit.get("pct", 0.0))
+        except (TypeError, ValueError):
+            pct = 0.0
+        label = str(limit.get("label") or "Limit")
+        reset = str(limit.get("reset") or "--")
+        lines.append(
+            f"    {label:<8} {usage_bar(pct)} {pct:>4.0%}"
+            f"  {DIM}resets {reset}{RESET}"
+        )
+    return lines or [f"    {DIM}No usage data{RESET}"]
+
+
+def _other_accounts(usage: dict) -> list[dict]:
+    """Saved accounts besides the active one, whose limits are the agent's own."""
+    accounts = usage.get("accounts")
+    if not isinstance(accounts, list):
+        return []
+    return [a for a in accounts
+            if isinstance(a, dict) and a.get("id") and not a.get("active")]
+
+
 def dashboard_lines(
     payload: dict,
     *,
@@ -67,31 +94,20 @@ def dashboard_lines(
         acolor = STATUS_COLOR.get(astate, "")
 
         usage = per_agent_usage.get(aid, {})
-        limits = usage.get("limits") if isinstance(usage, dict) else None
+        if not isinstance(usage, dict):
+            usage = {}
+        limits = usage.get("limits")
+        account_label = usage.get("account_label")
+        account_suffix = f" · {account_label}" if account_label else ""
         agent_lines.append(
-            f"  {acolor}● {BOLD}{display}{RESET} "
+            f"  {acolor}● {BOLD}{display}{RESET}{account_suffix} "
             f"{DIM}{astate.upper()}{RESET}"
         )
-        if not isinstance(limits, list):
-            limits = []
-        rendered_limit = False
-        for limit in limits:
-            if not isinstance(limit, dict):
-                continue
-            rendered_limit = True
-            pct_raw = limit.get("pct", 0.0)
-            try:
-                pct = float(pct_raw)
-            except (TypeError, ValueError):
-                pct = 0.0
-            label = str(limit.get("label") or "Limit")
-            reset = str(limit.get("reset") or "--")
-            agent_lines.append(
-                f"    {label:<8} {usage_bar(pct)} {pct:>4.0%}"
-                f"  {DIM}resets {reset}{RESET}"
-            )
-        if not rendered_limit:
-            agent_lines.append(f"    {DIM}No usage data{RESET}")
+        agent_lines.extend(_limit_lines(limits))
+        for account in _other_accounts(usage):
+            agent_lines.append(f"    {BOLD}{account.get('label') or account['id']}{RESET}")
+            agent_lines.extend(_limit_lines(
+                account.get("limits") if account.get("available") else None))
         agent_lines.append("")
 
     return [

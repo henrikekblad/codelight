@@ -55,6 +55,7 @@ class CodelightWebsocketHub:
         log: LogCallback,
         verbose_log: LogCallback,
         switch_account: Callable[[str, object, str], JsonDict] | None = None,
+        open_desktop: Callable[[str, str, str], JsonDict] | None = None,
     ):
         self._websockets = websockets_module
         self._shutdown = shutdown
@@ -74,6 +75,7 @@ class CodelightWebsocketHub:
         self._set_budget = set_budget
         self._send_prompt = send_prompt
         self._switch_account = switch_account
+        self._open_desktop = open_desktop
         self._extend_request = extend_request
         self._announce_gnome = announce_gnome
         self._log = log
@@ -173,6 +175,7 @@ class CodelightWebsocketHub:
             extend_request=self._extend_request,
             announce=self._announce_gnome,
             switch_account=self._switch_account_from_dbus,
+            open_desktop=self._open_desktop_from_dbus,
             log=self._log,
         )
 
@@ -349,16 +352,26 @@ class CodelightWebsocketHub:
         return client_name
 
     def _switch_account_from_dbus(self, agent_id: str, account_id: str) -> bool:
-        """D-Bus entry point: start the switch in the background and report the
-        outcome with the AccountSwitched signal (a D-Bus method must not block
-        the shared event loop)."""
-        if self._switch_account is None or self.loop is None:
+        return self._run_for_dbus(
+            self._switch_account, (agent_id, account_id, ""), "AccountSwitched")
+
+    def _open_desktop_from_dbus(self, agent_id: str, account_id: str,
+                                activation_token: str) -> bool:
+        return self._run_for_dbus(
+            self._open_desktop, (agent_id, account_id, activation_token),
+            "DesktopOpened")
+
+    def _run_for_dbus(self, action, args: tuple, signal_name: str) -> bool:
+        """Start a slow action in the background and report its outcome with a
+        signal (a D-Bus method must not block the shared event loop)."""
+        loop = self.loop
+        if action is None or loop is None:
             return False
 
         def run() -> None:
-            result = self._switch_account(agent_id, account_id, "")
-            self.loop.call_soon_threadsafe(
-                self._emit_dbus, "AccountSwitched", json.dumps(result))
+            result = action(*args)
+            loop.call_soon_threadsafe(
+                self._emit_dbus, signal_name, json.dumps(result))
 
         threading.Thread(target=run, daemon=True).start()
         return True

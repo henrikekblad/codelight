@@ -7,7 +7,7 @@ import sys
 from typing import Callable
 
 from codelight_core import hooks as hooks_core
-from codelight_core.agents import base, claude_accounts
+from codelight_core.agents import base, claude_accounts, claude_desktop
 
 
 USAGE_API = "https://api.anthropic.com/api/oauth/usage"
@@ -92,8 +92,10 @@ def build_integration(
             usage_api=usage_api,
             labels=labels if isinstance(labels, dict) else None,
             log=log)
+    desktop = claude_desktop.ClaudeDesktop(log=log) if accounts else None
     agent = ClaudeAgent(credentials_path, usage_api=usage_api,
-                        accounts=accounts, stale_after=stale_after, log=log)
+                        accounts=accounts, desktop=desktop,
+                        stale_after=stale_after, log=log)
 
     def _install_hooks(*, script_path, hook_wait_ceiling, remote_permissions,
                        remote_questions, permission_timeout, log=None):
@@ -113,6 +115,7 @@ def build_integration(
         hook_modes=HOOK_MODES,
         usage_fetcher=agent.get_usage,
         account_switcher=agent.switch_account if accounts else None,
+        desktop_opener=agent.open_desktop if desktop else None,
         activity_listener=agent.note_activity if accounts else None,
         install_hooks=_install_hooks,
         removable_hook_paths=(settings_path,),
@@ -187,16 +190,24 @@ class ClaudeAgent:
         *,
         usage_api: str = USAGE_API,
         accounts: claude_accounts.ClaudeAccounts | None = None,
+        desktop: claude_desktop.ClaudeDesktop | None = None,
         stale_after: float = 0.0,
         log: Callable[[str], None] | None = None,
     ) -> None:
         self.credentials_path = credentials_path
         self.usage_api = usage_api
         self.accounts = accounts
+        self.desktop = desktop
+        self._desktop_restored = False
         self.stale_after = stale_after
         self.log = log
 
     def get_usage(self) -> dict | None:
+        # First poll = daemon startup. Not done in the constructor, which also
+        # runs in every short-lived hook process.
+        if self.desktop is not None and not self._desktop_restored:
+            self._desktop_restored = True
+            self.desktop.restore_handler()
         if self.accounts is None:
             return get_usage(
                 self.credentials_path,
@@ -216,6 +227,9 @@ class ClaudeAgent:
                      f"weekly={usage['weekly_pct']:.0%}")
         # A switcher only makes sense with somewhere to switch to.
         if len(accounts) > 1:
+            can_open = self.desktop is not None and self.desktop.available()
+            for account in accounts:
+                account["desktop"] = can_open
             usage["accounts"] = accounts
             active = next((a for a in accounts if a["active"]), None)
             if active:
@@ -227,6 +241,15 @@ class ClaudeAgent:
             return {"ok": False, "outcome": "unsupported",
                     "message": "Account switching is not available here."}
         return self.accounts.switch(account_id)
+
+    def open_desktop(self, account_id: str, activation_token: str = "") -> dict:
+        account = self.accounts.find(account_id) if self.accounts else None
+        if account is None or self.desktop is None:
+            return {"ok": False, "outcome": "unknown_account",
+                    "message": "No saved login for that account."}
+        result = self.desktop.open(account["id"], account["uuid"], activation_token)
+        return {**result, "account_id": account["id"],
+                "account_label": account["label"]}
 
     def note_activity(self) -> None:
         if self.accounts is not None:

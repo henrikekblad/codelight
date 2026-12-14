@@ -2699,6 +2699,34 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("1 WebSocket", rendered)
         self.assertIn("test event", rendered)
 
+    def test_renders_limits_for_every_account(self):
+        weekly = lambda pct: [{"label": "Weekly", "pct": pct, "reset": "2d"}]
+        rendered = dashboard_client.render_payload(
+            {
+                "status": "idle",
+                "per_agent_status": {"claude": "idle"},
+                "per_agent_usage": {"claude": {
+                    "limits": weekly(0.11),
+                    "account_label": "Work",
+                    "accounts": [
+                        {"id": "a", "label": "Work", "active": True,
+                         "available": True, "limits": weekly(0.11)},
+                        {"id": "b", "label": "Private", "active": False,
+                         "available": True, "limits": weekly(0.22)},
+                        {"id": "c", "label": "Expired", "active": False,
+                         "available": False},
+                    ],
+                }},
+            },
+            agent_registry=codelight.AGENT_REGISTRY,
+            default_agent_id=codelight.DEFAULT_AGENT_ID,
+            dashboard_ready=False,
+        )
+        self.assertEqual(rendered.count("Work"), 1)
+        self.assertEqual(rendered.count("11%"), 1)
+        self.assertLess(rendered.index("Private"), rendered.index("22%"))
+        self.assertLess(rendered.index("Expired"), rendered.index("No usage data"))
+
 
 class PendingRequestCancellationTests(unittest.TestCase):
     def tearDown(self):
@@ -3059,6 +3087,98 @@ class OpenCodeEventStreamTests(unittest.TestCase):
                 agent.run_listener(ctx)
         self.assertEqual(waits, [1.0, 2.0, 4.0, 8.0])
         self.assertEqual(len(calls), 8)   # 2 paths × 4 attempts, no spin
+
+
+class ClaudeDesktopTests(unittest.TestCase):
+    STOCK = "com.anthropic.Claude.desktop"
+
+    def setUp(self):
+        from codelight_core.agents import claude_desktop
+        self.mod = claude_desktop
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config = os.path.join(self.tmp.name, "config")
+        self.data = os.path.join(self.tmp.name, "data")
+        os.makedirs(os.path.join(self.config, "git"))
+        self.handler = self.STOCK
+        self.history = []
+        self.launched = []
+        self.now = 0.0
+        self.on_sleep = lambda: None
+        self.desktop = claude_desktop.ClaudeDesktop(
+            config_home=self.config, data_home=self.data, run=self.run_cmd,
+            which=lambda name: f"/usr/bin/{name}", sleep=self.sleep,
+            clock=lambda: self.now)
+
+    def run_cmd(self, cmd):
+        if cmd[0] == "systemd-run":
+            self.launched.append(cmd)
+        elif cmd[1] == "query":
+            return self.handler
+        else:
+            self.handler = cmd[2]
+            self.history.append(cmd[2])
+        return ""
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.on_sleep()
+
+    def sign_in(self, home, uuid, signed_in=True):
+        os.makedirs(os.path.join(home, "Claude"), exist_ok=True)
+        with open(os.path.join(home, "Claude", "config.json"), "w") as f:
+            json.dump({"lastKnownAccountUuid": uuid,
+                       "windowSizeWasSignedIn": signed_in}, f)
+
+    def test_opens_the_profile_signed_in_to_the_account(self):
+        self.sign_in(self.config, "work")
+        private = os.path.join(self.data, "claude-desktop-profiles", "privat")
+        self.sign_in(private, "private")
+
+        result = self.desktop.open("id-w", "work")
+        self.assertEqual(result["outcome"], "opened")
+        self.assertFalse(any("XDG_CONFIG_HOME" in a for a in self.launched[0]))
+
+        self.desktop.open("id-p", "private", "token-1")
+        self.assertIn(f"--setenv=XDG_CONFIG_HOME={private}", self.launched[1])
+        self.assertIn("--setenv=XDG_ACTIVATION_TOKEN=token-1", self.launched[1])
+        self.assertEqual(self.handler, self.STOCK)
+
+    def test_new_account_gets_its_own_profile_and_login_redirect(self):
+        self.sign_in(self.config, "work")
+        with mock.patch.object(self.desktop, "_start_login_redirect") as redirect:
+            result = self.desktop.open("id-p", "private")
+        home = os.path.join(self.data, "claude-desktop-profiles", "id-p")
+        self.assertEqual(result["outcome"], "login_needed")
+        redirect.assert_called_once_with(home)
+        self.assertTrue(os.path.islink(os.path.join(home, "git")))
+        self.assertFalse(os.path.lexists(os.path.join(home, "Claude")))
+
+    def test_redirect_survives_desktop_reclaiming_the_link_then_restores(self):
+        home = os.path.join(self.data, "p")
+
+        def step():
+            if self.now == 2:
+                self.handler = self.STOCK      # Desktop started, took it back
+            if self.now == 5:
+                self.sign_in(home, "private")
+        self.on_sleep = step
+
+        self.assertTrue(self.desktop.redirect_login(home))
+        login = self.mod.LOGIN_DESKTOP_FILE
+        self.assertEqual(self.history, [login, login, self.STOCK])
+        self.assertFalse(os.path.exists(self.desktop._login_file()))
+
+    def test_abandoned_login_restores_the_link(self):
+        self.assertFalse(self.desktop.redirect_login(os.path.join(self.data, "p")))
+        self.assertGreaterEqual(self.now, self.mod.LOGIN_TIMEOUT)
+        self.assertEqual(self.handler, self.STOCK)
+
+    def test_rejects_unsafe_profile_names(self):
+        self.sign_in(self.config, "work")
+        with self.assertRaises(ValueError):
+            self.desktop.open("../evil", "private")
+        self.assertEqual(self.launched, [])
 
 
 if __name__ == "__main__":

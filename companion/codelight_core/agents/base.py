@@ -144,6 +144,9 @@ class AgentIntegration:
     # the usage payload lists them under "accounts", and this swaps the active
     # one. (account_id) → {"ok", "outcome", "message"?, "account_label"?}.
     account_switcher: Callable[[str], dict] | None = None
+    # Open the agent's desktop app signed in to one of its accounts.
+    # (account_id, activation_token) → same result shape as account_switcher.
+    desktop_opener: Callable[[str, str], dict] | None = None
     # Called (cheaply, often) whenever the agent reports work, so it can
     # remember which of its accounts is in use.
     activity_listener: Callable[[], None] | None = None

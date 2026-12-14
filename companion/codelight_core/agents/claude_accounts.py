@@ -374,6 +374,16 @@ class ClaudeAccounts:
             accounts.sort(key=lambda a: (not a["active"], a["label"].lower()))
             return active_usage, accounts
 
+    def find(self, account_id: str) -> dict | None:
+        """{"id", "uuid", "label"} of a saved account; never its tokens."""
+        # Matched against the stored ids, not used to build a path.
+        for profile in self.profiles():
+            if profile["id"] == account_id:
+                oauth = profile.get("oauth_account") or {}
+                return {"id": profile["id"], "label": self.label(profile),
+                        "uuid": str(oauth.get("accountUuid") or "")}
+        return None
+
     # ── Switching ──────────────────────────────────────────────────────────
 
     def switch(self, account_id: str) -> dict:

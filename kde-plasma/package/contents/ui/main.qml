@@ -174,6 +174,12 @@ PlasmoidItem {
         function onStatusReceived(json) {
             root.applyStatus(json, root.connectionGeneration);
         }
+        function onAccountSwitched(json) {
+            root.onAccountSwitched(json);
+        }
+        function onDesktopOpened(json) {
+            root.onDesktopOpened(json);
+        }
     }
 
     // Fallback for Plasma 6.2/6.3. The daemon recomputes status on a 2 s tick,
@@ -201,6 +207,8 @@ PlasmoidItem {
         root.connectionGeneration += 1;
         root.online = false;
         root.configFetched = false;
+        root.awaitingSwitch = false;
+        root.awaitingDesktop = false;
     }
 
     // Async replies are only valid while the daemon we called is still there.
@@ -279,6 +287,104 @@ PlasmoidItem {
             return;
         }
         root.status = parsed;
+    }
+
+    // ── Accounts ────────────────────────────────────────────────────────
+    // `accounts` is only sent when an agent has more than one saved account.
+    function activeAccount(usage) {
+        return usage && Array.isArray(usage.accounts) ? usage.accounts.find(a => a && a.active) || null : null;
+    }
+
+    function otherAccounts(usage) {
+        return usage && Array.isArray(usage.accounts) ? usage.accounts.filter(a => a && a.id && !a.active) : [];
+    }
+
+    // The outcome is broadcast to every client. Only the widget that asked
+    // reports it, or a tray icon plus a desktop widget would notify twice.
+    property bool awaitingSwitch: false
+    property bool awaitingDesktop: false
+
+    function switchAccount(agentId, account) {
+        root.awaitingSwitch = true;
+        root.callAction("SwitchAccount", [agentId, String(account.id)], () => {
+            root.awaitingSwitch = false;
+            root.notify("Could not switch " + root.agentDisplay(agentId) + " account.");
+        });
+    }
+
+    function openDesktop(agentId, account) {
+        root.awaitingDesktop = true;
+        // Last argument: window activation token. Plasma has no QML API for
+        // requesting one, so KWin decides whether the window gets focus.
+        root.callAction("OpenDesktop", [agentId, String(account.id), ""], () => {
+            root.awaitingDesktop = false;
+            root.notify("Could not open the desktop app.");
+        });
+    }
+
+    // Both methods return whether the daemon started the work.
+    function callAction(member, args, onFailed) {
+        DBus.SessionBus.asyncCall({
+            "service": root.dbusService,
+            "path": root.dbusPath,
+            "iface": root.dbusIface,
+            "member": member,
+            "arguments": args
+        }, result => {
+            if (!result.value)
+                onFailed();
+        }, result => {
+            console.warn("[codelight] " + member + " failed:", result && result.error ? result.error.message : String(result));
+            onFailed();
+        });
+    }
+
+    function parseResult(json) {
+        try {
+            return JSON.parse(json) || {};
+        } catch (e) {
+            console.warn("[codelight] result parse fail:", e);
+            return {};
+        }
+    }
+
+    function onAccountSwitched(json) {
+        if (!root.awaitingSwitch)
+            return;
+        root.awaitingSwitch = false;
+        const result = root.parseResult(json);
+        const agent = result.agent_display || root.agentDisplay(result.agent_id);
+        if (!result.ok) {
+            root.notify(result.message || "Could not switch " + agent + " account.");
+        } else if (result.outcome !== "already_active") {
+            root.notify(agent + " now uses " + result.account_label + ". Running sessions switch over on their next request.");
+        }
+    }
+
+    function onDesktopOpened(json) {
+        if (!root.awaitingDesktop)
+            return;
+        root.awaitingDesktop = false;
+        const result = root.parseResult(json);
+        if (!result.ok) {
+            root.notify(result.message || "Could not open the desktop app.");
+        } else if (result.outcome === "login_needed") {
+            root.notify("Sign in to " + result.account_label + " in the window that opens. The browser login is sent back to that window.");
+        }
+    }
+
+    Loader {
+        id: notificationLoader
+        source: "ResultNotification.qml"
+    }
+
+    function notify(message) {
+        if (!notificationLoader.item) {
+            console.warn("[codelight]", message);
+            return;
+        }
+        notificationLoader.item.text = message;
+        notificationLoader.item.sendEvent();
     }
 
     // ── Rendering helpers (shared by both representations) ─────────────

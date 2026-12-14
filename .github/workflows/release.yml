@@ -121,6 +121,10 @@ jobs:
           name: codelight ${{ github.ref_name }}
           generate_release_notes: true
           body: |
+            ## KDE testers wanted
+
+            The KDE Plasma widget now shows usage for every saved Claude account and can switch between them or open Claude Desktop for each. It has been tested in a standalone window on Plasma 6.8, but not yet in a real panel, system tray, or desktop. If you run KDE, please [try it](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/kde-plasma/README.md) and [tell us how it works](https://github.com/${{ github.repository }}/issues).
+
             ## Assets
 
             | File | Description |

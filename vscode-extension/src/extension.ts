@@ -141,6 +141,17 @@ function applyStatus(p: any): void {
             ...usageLimits(value, !p?.per_agent_usage).map(limit =>
                 `  ${limit.label} ${Math.round(limit.pct * 100)}% ` +
                 `(resets ${limit.reset})`),
+            // Other saved logins, so every account's limits show at once.
+            ...(Array.isArray(value?.accounts) ? value.accounts : [])
+                .filter((a: any) => a?.id && !a.active)
+                .flatMap((a: any) => [
+                    `${display} · ${a.label}`,
+                    ...(a.available
+                        ? usageLimits(a).map(limit =>
+                            `  ${limit.label} ${Math.round(limit.pct * 100)}% ` +
+                            `(resets ${limit.reset})`)
+                        : ['  no usage data']),
+                ]),
         ];
     });
     statusItem.text = `${icon} ${agentName(p)} ${status.toUpperCase()}`;

@@ -81,6 +81,8 @@ fun StatusScreen(onOpenConversation: (String) -> Unit = {}) {
         if (switchResult.isBlank()) return@LaunchedEffect
         val obj = try { JSONObject(switchResult) } catch (_: Exception) { return@LaunchedEffect }
         if (obj.optBoolean("pending", false)) return@LaunchedEffect
+        // Consume the result, or it is announced again on every visit here.
+        state.edit().remove(CodelightService.KEY_SWITCH_ACCOUNT_RESULT).apply()
         if (obj.optString("outcome") == "already_active") return@LaunchedEffect
         val agentName = obj.optString("agent_display").ifBlank { "Agent" }
         val message = if (obj.optBoolean("ok", false))
@@ -93,6 +95,8 @@ fun StatusScreen(onOpenConversation: (String) -> Unit = {}) {
         if (resetResult.isBlank()) return@LaunchedEffect
         val obj = try { JSONObject(resetResult) } catch (_: Exception) { return@LaunchedEffect }
         if (obj.optBoolean("pending", false)) return@LaunchedEffect
+        // Consume the result, or it is announced again on every visit here.
+        state.edit().remove(CodelightService.KEY_SESSION_RESET_RESULT).apply()
         val outcome = obj.optString("outcome")
         if (outcome.isBlank()) return@LaunchedEffect
         val message = when (outcome) {
@@ -198,33 +202,15 @@ fun StatusScreen(onOpenConversation: (String) -> Unit = {}) {
                         modifier = Modifier.weight(1f))
                     StatusPill(status = agent.status, connected = connected)
                 }
-                agent.limits.forEach { limit ->
-                    Row(Modifier.fillMaxWidth()) {
-                        Text("${limit.label} — ${(limit.pct.coerceIn(0f, 1f) * 100).toInt()}%",
-                            color = Palette.text, fontSize = 12.sp,
-                            modifier = Modifier.weight(1f))
-                        Text("↻ ${limit.reset}", color = Palette.muted, fontSize = 11.sp)
-                    }
-                    LinearProgressIndicator(
-                        progress = { limit.pct.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(6.dp),
-                        color = usageColor(limit.pct),
-                        trackColor = Color(0xFF444444),
-                    )
-                }
+                agent.limits.forEach { LimitMeter(it) }
                 agent.accounts.filter { !it.active }.forEach { account ->
                     HorizontalDivider(color = Color(0xFF333333), thickness = 1.dp)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(account.label, color = Palette.text, fontSize = 12.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                if (!account.available) "No usage data"
-                                else account.limits.joinToString(" · ") {
-                                    "${it.label} ${(it.pct.coerceIn(0f, 1f) * 100).toInt()}%"
-                                },
-                                color = Palette.muted, fontSize = 11.sp,
-                            )
+                            if (!account.available)
+                                Text("No usage data", color = Palette.muted, fontSize = 11.sp)
                         }
                         Button(
                             onClick = {
@@ -244,6 +230,7 @@ fun StatusScreen(onOpenConversation: (String) -> Unit = {}) {
                             Text("Switch")
                         }
                     }
+                    if (account.available) account.limits.forEach { LimitMeter(it) }
                 }
                 if (agent.sessionResetSupported) {
                     val available = agent.rateLimitResetCreditsAvailableCount
@@ -297,6 +284,22 @@ fun StatusScreen(onOpenConversation: (String) -> Unit = {}) {
             }
         }
     }
+}
+
+@Composable
+private fun LimitMeter(limit: UsageLimit) {
+    Row(Modifier.fillMaxWidth()) {
+        Text("${limit.label} — ${(limit.pct.coerceIn(0f, 1f) * 100).toInt()}%",
+            color = Palette.text, fontSize = 12.sp,
+            modifier = Modifier.weight(1f))
+        Text("↻ ${limit.reset}", color = Palette.muted, fontSize = 11.sp)
+    }
+    LinearProgressIndicator(
+        progress = { limit.pct.coerceIn(0f, 1f) },
+        modifier = Modifier.fillMaxWidth().height(6.dp),
+        color = usageColor(limit.pct),
+        trackColor = Color(0xFF444444),
+    )
 }
 
 private fun usageColor(pct: Float): Color {
