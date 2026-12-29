@@ -3,7 +3,7 @@
 The section for a version becomes the "What's new" part of its GitHub release.
 Add it before tagging.
 
-## Unreleased
+## 1.8.9
 
 **New**
 
