@@ -72,7 +72,8 @@ def build_integration(
     log: Callable[[str], None] | None = None,
 ) -> base.AgentIntegration:
     """Config keys (~/.config/codelight/config.json, agents.claude):
-    settings_path, credentials_path, claude_json_path, account_labels."""
+    settings_path, credentials_path, claude_json_path, account_labels,
+    on_account_switch, on_account_switch_timeout."""
     settings_path = (
         os.path.expanduser(str(config.get("settings_path") or ""))
         or default_settings_path())
@@ -83,6 +84,19 @@ def build_integration(
         os.path.expanduser(str(config.get("claude_json_path") or ""))
         or default_claude_json_path())
     labels = config.get("account_labels")
+    on_switch = config.get("on_account_switch")
+    if on_switch is not None and not (
+            isinstance(on_switch, list) and on_switch
+            and all(isinstance(a, str) for a in on_switch)):
+        if log:
+            log("[claude-accounts] on_account_switch must be a non-empty "
+                "array of strings; ignored")
+        on_switch = None
+    try:
+        on_switch_timeout = float(config.get("on_account_switch_timeout")
+                                  or claude_accounts.SWITCH_HOOK_TIMEOUT)
+    except (TypeError, ValueError):
+        on_switch_timeout = claude_accounts.SWITCH_HOOK_TIMEOUT
     accounts = None
     # macOS keeps the login in the keychain, which can't be swapped as a file.
     if accounts_dir and sys.platform != "darwin":
@@ -91,7 +105,8 @@ def build_integration(
             os.path.join(accounts_dir, "claude"),
             usage_api=usage_api,
             labels=labels if isinstance(labels, dict) else None,
-            log=log)
+            log=log, on_switch=on_switch,
+            on_switch_timeout=on_switch_timeout)
     desktop = claude_desktop.ClaudeDesktop(log=log) if accounts else None
     agent = ClaudeAgent(credentials_path, usage_api=usage_api,
                         accounts=accounts, desktop=desktop,

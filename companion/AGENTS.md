@@ -96,6 +96,13 @@ Keys:
   organization name or account id, e.g. `{"me@example.com": "Private"}`.
   - Default: Team/Enterprise accounts show the organization name, personal
     plans the email address.
+- `on_account_switch` (array of strings): command to run after a successful
+  account switch from codelight, e.g. to forward it to another machine. See
+  "Forwarding a switch" below.
+  - Default: unset (nothing runs).
+- `on_account_switch_timeout` (number, seconds): the command is killed after
+  this long.
+  - Default: `60`
 
 Multiple accounts (e.g. work + private subscription), Linux only:
 
@@ -104,6 +111,10 @@ Multiple accounts (e.g. work + private subscription), Linux only:
   organization. Log in once with each account (`claude` → `/login`) and both
   become switchable; the profile is refreshed whenever Claude Code rotates its
   tokens.
+- The organization in the tokens decides which profile a login belongs to.
+  `oauthAccount` in `~/.claude.json` is only a fallback: Claude Desktop writes
+  its own account there, so it can name another account than Claude Code's
+  tokens. A profile holding another organization's tokens is not used.
 - With two or more profiles, Claude's usage entry carries `account_label` and
   an `accounts` list (`id`, `label`, `active`, `available`, `limits`) with
   meters for every account. Clients switch with the WebSocket
@@ -121,6 +132,56 @@ Multiple accounts (e.g. work + private subscription), Linux only:
   `/login` with that account.
 - Inactive accounts unused for `hide_unused_after_days` are left out of the
   list.
+
+Forwarding a switch (`on_account_switch`):
+
+- codelight switches only the machine it runs on. If you use the same
+  accounts on another machine too (say an always-on server you reach over
+  Remote Control), `on_account_switch` lets you pass the switch on, so that
+  machine stops using the account whose limit ran out.
+- The command is an argv array, run **without a shell**, so an account label
+  or email is never read as shell syntax. For a shell, write
+  `["sh", "-c", "…"]` yourself and read the values from the environment
+  instead of putting placeholders inside the script.
+- Placeholders, replaced as plain text in each argument (unknown `{…}` stay
+  as they are): `{account_id}`, `{account_label}`, `{organization_uuid}`,
+  `{email}`, `{previous_account_id}`. The same values are in the environment
+  as `CODELIGHT_ACCOUNT_ID`, `CODELIGHT_ACCOUNT_LABEL`,
+  `CODELIGHT_ORGANIZATION_UUID`, `CODELIGHT_ACCOUNT_EMAIL` and
+  `CODELIGHT_PREVIOUS_ACCOUNT_ID`, on top of codelight's own environment.
+- `account_id` is the profile id: the first 12 hex digits of the SHA-256 of
+  the organization uuid. It is the same on every machine for the same
+  organization, so a script elsewhere can find its own login by it.
+- It runs only when a switch requested from a client actually switches
+  (outcome `switched`), not for `already_active`, `unknown_account`,
+  `login_expired` or errors, and not when the login changes some other way
+  (a `/login` in Claude Code). It starts in the background after the new
+  login is written, so it never delays the switch; hooks from quick
+  switches run one at a time, in order. stdin and stdout are discarded.
+- The outcome is logged (`[claude-accounts] on_account_switch exited 0`,
+  `… failed (exit 255): <last stderr lines>`, `… timed out after 60s,
+  killed`); clients are not told, and the switch counts as done whatever the
+  command does.
+- The other machine needs its **own** login for each account (log in there
+  once with each). Copying credentials between machines breaks both at the
+  next token refresh, because the refresh token rotates.
+
+Example, with a script `claude-account` on the server that switches it to the
+account with that id:
+
+```json
+{
+  "agents": {
+    "claude": {
+      "on_account_switch": ["ssh", "-o", "BatchMode=yes", "user@server.example",
+                            "claude-account", "use", "{account_id}"]
+    }
+  }
+}
+```
+
+Note that ssh hands the remote part to the remote shell, so pass only the
+id there, not labels or emails.
 
 Claude Desktop per account (Linux, when `claude-desktop` is installed):
 

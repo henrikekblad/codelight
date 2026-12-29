@@ -3,6 +3,16 @@
 The section for a version becomes the "What's new" part of its GitHub release.
 Add it before tagging.
 
+## Unreleased
+
+**New**
+
+- **Pass an account switch on to other machines.** The new `agents.claude.on_account_switch` setting runs a command of your choice after you switch Claude accounts in codelight, for example `ssh` to a server that uses the same accounts. See [companion/AGENTS.md](https://github.com/henrikekblad/codelight/blob/master/companion/AGENTS.md#claude-agentsclaude).
+
+**Fixed**
+
+- Both Claude accounts could show the same limits after Claude Desktop had been opened with the other account.
+
 ## 1.8.8
 
 **New**

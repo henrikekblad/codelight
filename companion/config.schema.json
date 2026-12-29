@@ -39,6 +39,20 @@
                 "type": "string"
               },
               "description": "Display names for saved Claude accounts, keyed by email, organization name or account id, e.g. {\"me@example.com\": \"Private\"}."
+            },
+            "on_account_switch": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              },
+              "description": "Command (argv, run without a shell) started after a successful account switch from codelight, e.g. to forward it to another machine over ssh. Placeholders {account_id}, {account_label}, {organization_uuid}, {email}, {previous_account_id}; the same values are in CODELIGHT_ACCOUNT_ID, CODELIGHT_ACCOUNT_LABEL, CODELIGHT_ORGANIZATION_UUID, CODELIGHT_ACCOUNT_EMAIL, CODELIGHT_PREVIOUS_ACCOUNT_ID."
+            },
+            "on_account_switch_timeout": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "default": 60,
+              "description": "Seconds before the on_account_switch command is killed."
             }
           }
         },

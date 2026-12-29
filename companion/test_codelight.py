@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import time
 import urllib.error
 from datetime import datetime, timezone
 from types import ModuleType
@@ -2835,7 +2836,7 @@ class ClaudeAccountsTests(unittest.TestCase):
         creds = {"claudeAiOauth": {
             "accessToken": token, "refreshToken": "r-" + token,
             "expiresAt": int((self.now + expires_in) * 1000),
-            "scopes": ["user:inference"]}, "organizationUuid": org}
+            "scopes": ["user:inference"], "organizationUuid": org}}
         with open(self.creds, "w") as f:
             json.dump(creds, f)
         with open(self.claude_json) as f:
@@ -2846,12 +2847,12 @@ class ClaudeAccountsTests(unittest.TestCase):
         with open(self.claude_json, "w") as f:
             json.dump(data, f)
 
-    def accounts(self):
+    def accounts(self, **kwargs):
         from codelight_core.agents import claude_accounts
         return claude_accounts.ClaudeAccounts(
             self.creds, self.claude_json, self.store,
             usage_api="https://usage.invalid/api/oauth/usage",
-            http=self.http, clock=lambda: self.now)
+            http=self.http, clock=lambda: self.now, **kwargs)
 
     def test_logins_are_captured_and_both_report_usage(self):
         accounts = self.accounts()
@@ -2888,7 +2889,7 @@ class ClaudeAccountsTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         with open(self.creds) as f:
             creds = json.load(f)
-        self.assertEqual(creds["organizationUuid"], "org-private")
+        self.assertEqual(creds["claudeAiOauth"]["organizationUuid"], "org-private")
         self.assertEqual(creds["claudeAiOauth"]["accessToken"], "fresh-r-priv")
         with open(self.claude_json) as f:
             claude_json = json.load(f)
@@ -2903,6 +2904,55 @@ class ClaudeAccountsTests(unittest.TestCase):
         with open(self.creds) as f:
             self.assertEqual(json.load(f)["claudeAiOauth"]["accessToken"],
                              "fresh-r-work2")
+
+    def set_oauth_account(self, org, email):
+        with open(self.claude_json) as f:
+            data = json.load(f)
+        data["oauthAccount"] = {"organizationUuid": org, "emailAddress": email}
+        with open(self.claude_json, "w") as f:
+            json.dump(data, f)
+
+    def test_tokens_not_claude_json_decide_the_account(self):
+        accounts = self.accounts()
+        self.login("org-private", "me@example.com", "priv",
+                   org_type="claude_max")
+        accounts.sync()
+        self.login("org-work", "me@work.example", "work")
+        accounts.sync()
+        # Claude Desktop writes its own (private) account into ~/.claude.json
+        # while Claude Code stays logged in to work.
+        self.set_oauth_account("org-private", "me@example.com")
+        usage, listed = accounts.poll()
+
+        by_label = {a["label"]: a for a in listed}
+        self.assertTrue(by_label["Drivec"]["active"])
+        self.assertFalse(by_label["me@example.com"]["active"])
+        tokens = {a["label"]: next(
+            json.load(open(os.path.join(self.store, a["id"] + ".json")))
+            ["credentials"]["claudeAiOauth"]["accessToken"]
+            for _ in [0]) for a in listed}
+        self.assertEqual(tokens, {"Drivec": "work", "me@example.com": "priv"})
+
+    def test_profile_holding_another_accounts_tokens_is_not_used(self):
+        accounts = self.accounts()
+        self.login("org-private", "me@example.com", "priv",
+                   org_type="claude_max")
+        private_id = accounts.sync()
+        self.login("org-work", "me@work.example", "work")
+        accounts.sync()
+        # What older versions left behind: work tokens in the private profile.
+        path = os.path.join(self.store, private_id + ".json")
+        with open(path) as f:
+            profile = json.load(f)
+        with open(self.creds) as f:
+            profile["credentials"] = json.load(f)
+        with open(path, "w") as f:
+            json.dump(profile, f)
+
+        private = next(a for a in accounts.poll()[1] if a["id"] == private_id)
+        self.assertFalse(private["available"])
+        self.assertEqual(private["limits"], [])
+        self.assertEqual(accounts.switch(private_id)["outcome"], "login_expired")
 
     def test_active_token_is_never_refreshed_by_codelight(self):
         accounts = self.accounts()
@@ -2928,6 +2978,141 @@ class ClaudeAccountsTests(unittest.TestCase):
         result = accounts.switch("nope")
         self.assertFalse(result["ok"])
         self.assertEqual(result["outcome"], "unknown_account")
+
+    # ── on_account_switch hook ──────────────────────────────────────────
+
+    HOOK = ["fwd", "{account_id}", "{account_label}", "{email}",
+            "{organization_uuid}", "{previous_account_id}", "{other}"]
+
+    def hooked(self, on_switch=None, label=None, **kwargs):
+        """Private + work logins, work active; returns (accounts, private id,
+        work id, calls, log lines)."""
+        calls, logs = [], []
+
+        def runner(argv, env, timeout):
+            calls.append((argv, env, timeout))
+            return 0, ""
+
+        kwargs.setdefault("runner", runner)
+        accounts = self.accounts(
+            on_switch=self.HOOK if on_switch is None else on_switch,
+            log=logs.append,
+            labels={"me@example.com": label} if label else None, **kwargs)
+        self.login("org-private", "me@example.com", "priv",
+                   org_type="claude_max")
+        private_id = accounts.sync()
+        self.login("org-work", "me@work.example", "work")
+        work_id = accounts.sync()
+        return accounts, private_id, work_id, calls, logs
+
+    def test_switch_hook_runs_once_with_placeholders_and_env(self):
+        accounts, private_id, work_id, calls, logs = self.hooked()
+        self.assertEqual(accounts.switch(private_id)["outcome"], "switched")
+        self.assertTrue(accounts.wait_for_switch_hooks(5))
+        self.assertEqual(len(calls), 1)
+        argv, env, timeout = calls[0]
+        self.assertEqual(argv, ["fwd", private_id, "me@example.com",
+                                "me@example.com", "org-private", work_id,
+                                "{other}"])
+        self.assertEqual(env["CODELIGHT_ACCOUNT_ID"], private_id)
+        self.assertEqual(env["CODELIGHT_ACCOUNT_LABEL"], "me@example.com")
+        self.assertEqual(env["CODELIGHT_ACCOUNT_EMAIL"], "me@example.com")
+        self.assertEqual(env["CODELIGHT_ORGANIZATION_UUID"], "org-private")
+        self.assertEqual(env["CODELIGHT_PREVIOUS_ACCOUNT_ID"], work_id)
+        self.assertIn("PATH", env)
+        self.assertEqual(timeout, 60)
+        self.assertIn("[claude-accounts] on_account_switch exited 0", logs)
+        # The hook values never reach clients.
+        self.assertNotIn("_hook", accounts.switch(work_id))
+
+    def test_switch_hook_skipped_when_switch_does_not_happen(self):
+        accounts, private_id, work_id, calls, _logs = self.hooked()
+        self.assertEqual(accounts.switch(work_id)["outcome"], "already_active")
+        self.assertEqual(accounts.switch("nope")["outcome"], "unknown_account")
+        self.now += 7200
+        orig = self.http
+
+        def dead_refresh(req, timeout=0):
+            if req.full_url.endswith("/token"):
+                raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, None)
+            return orig(req, timeout)
+
+        accounts.http = dead_refresh
+        self.assertEqual(accounts.switch(private_id)["outcome"], "login_expired")
+        accounts.wait_for_switch_hooks(5)
+        self.assertEqual(calls, [])
+
+    def test_switch_hook_not_set_runs_nothing(self):
+        accounts, private_id, _work_id, calls, _logs = self.hooked(on_switch=[])
+        self.assertEqual(accounts.switch(private_id)["outcome"], "switched")
+        accounts.wait_for_switch_hooks(5)
+        self.assertEqual(calls, [])
+
+    def write_hook_script(self, body):
+        path = os.path.join(self.tmp.name, "hook.py")
+        with open(path, "w") as f:
+            f.write("import json, os, sys, time\n" + body)
+        return path
+
+    def test_switch_hook_label_with_shell_characters_is_one_argument(self):
+        from codelight_core.agents import claude_accounts
+        out = os.path.join(self.tmp.name, "argv.json")
+        script = self.write_hook_script(
+            f"json.dump(sys.argv[1:], open({out!r}, 'w'))\n")
+        label = "x; rm -rf ~ $(id) `id` 'q' \"d\" {email}"
+        accounts, private_id, _w, _c, logs = self.hooked(
+            on_switch=[sys.executable, "-I", script, "{account_label}"],
+            label=label, runner=claude_accounts.run_hook)
+        self.assertEqual(accounts.switch(private_id)["outcome"], "switched")
+        self.assertTrue(accounts.wait_for_switch_hooks(10))
+        with open(out) as f:
+            self.assertEqual(json.load(f), [label])
+
+    def test_failing_and_hanging_hooks_leave_the_switch_alone(self):
+        from codelight_core.agents import claude_accounts
+        fail = self.write_hook_script(
+            "print('first', file=sys.stderr)\n"
+            "print('no route to host', file=sys.stderr)\nsys.exit(255)\n")
+        accounts, private_id, work_id, _c, logs = self.hooked(
+            on_switch=[sys.executable, "-I", fail],
+            runner=claude_accounts.run_hook)
+        self.assertEqual(accounts.switch(private_id)["outcome"], "switched")
+        self.assertTrue(accounts.wait_for_switch_hooks(10))
+        self.assertEqual(
+            logs[-1], "[claude-accounts] on_account_switch failed (exit 255): "
+                      "first | no route to host")
+
+        hang = self.write_hook_script("time.sleep(30)\n")
+        accounts.on_switch = [sys.executable, "-I", hang]
+        accounts.on_switch_timeout = 0.5
+        started = time.monotonic()
+        self.assertEqual(accounts.switch(work_id)["outcome"], "switched")
+        self.assertLess(time.monotonic() - started, 0.4)
+        self.assertTrue(accounts.wait_for_switch_hooks(10))
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual(
+            logs[-1], "[claude-accounts] on_account_switch timed out after "
+                      "0.5s, killed")
+
+    def test_quick_switches_run_their_hooks_one_after_the_other(self):
+        events = []
+        lock = threading.Lock()
+
+        def runner(argv, env, timeout):
+            with lock:
+                events.append(("start", argv[1]))
+            time.sleep(0.2)
+            with lock:
+                events.append(("end", argv[1]))
+            return 0, ""
+
+        accounts, private_id, work_id, _c, _l = self.hooked(
+            on_switch=["fwd", "{account_id}"], runner=runner)
+        self.assertEqual(accounts.switch(private_id)["outcome"], "switched")
+        self.assertEqual(accounts.switch(work_id)["outcome"], "switched")
+        self.assertTrue(accounts.wait_for_switch_hooks(5))
+        self.assertEqual(events, [("start", private_id), ("end", private_id),
+                                  ("start", work_id), ("end", work_id)])
 
     def test_agent_usage_lists_accounts_only_when_there_is_a_choice(self):
         accounts = self.accounts()
